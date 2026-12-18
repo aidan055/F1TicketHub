@@ -29,7 +29,7 @@ namespace F1TicketHub
 
         private decimal basePrice;
         private decimal discountRate;
-        private string selectedSeat = "A1";
+        private readonly List<string> selectedSeats = new List<string>();
         private readonly HashSet<string> occupiedSeats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public BookingForm(int preselectedRaceId = 1, string preselectedFanZone = null)
@@ -237,7 +237,11 @@ namespace F1TicketHub
             Controls.Add(wrapper);
 
             categoryComboBox.SelectedIndexChanged += (s, e) => UpdateTotalPrice();
-            quantityInput.ValueChanged += (s, e) => UpdateTotalPrice();
+            quantityInput.ValueChanged += (s, e) =>
+            {
+                SyncSeatCountToQuantity();
+                UpdateTotalPrice();
+            };
             raceComboBox.SelectedIndexChanged += (s, e) =>
             {
                 var selected = raceComboBox.SelectedItem as RaceOption;
@@ -311,7 +315,7 @@ namespace F1TicketHub
 
             selectedSeatLabel = new Label
             {
-                Text = "SELECTED SEAT: A1",
+                Text = "SELECTED SEATS: A1",
                 Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(255, 241, 240),
                 ForeColor = F1Red,
@@ -324,11 +328,110 @@ namespace F1TicketHub
             return seatCard;
         }
 
+        private void SyncSeatCountToQuantity()
+        {
+            int targetCount = (int)quantityInput.Value;
+            while (selectedSeats.Count > targetCount)
+                selectedSeats.RemoveAt(selectedSeats.Count - 1);
+
+            if (selectedSeats.Count == 1 && targetCount > 1)
+                TryAutoSelectAdjacentSeats(selectedSeats[0], targetCount);
+
+            RenderSeatButtons();
+        }
+
+        private void HandleSeatClick(string clickedSeat)
+        {
+            int targetCount = (int)quantityInput.Value;
+
+            if (selectedSeats.Contains(clickedSeat))
+            {
+                selectedSeats.Remove(clickedSeat);
+                RenderSeatButtons();
+                return;
+            }
+
+            if (targetCount == 1)
+            {
+                selectedSeats.Clear();
+                selectedSeats.Add(clickedSeat);
+                RenderSeatButtons();
+                return;
+            }
+
+            if (selectedSeats.Count == 0 || selectedSeats.Count >= targetCount)
+            {
+                selectedSeats.Clear();
+                selectedSeats.Add(clickedSeat);
+                TryAutoSelectAdjacentSeats(clickedSeat, targetCount);
+            }
+            else
+            {
+                selectedSeats.Add(clickedSeat);
+            }
+
+            RenderSeatButtons();
+        }
+
+        private void TryAutoSelectAdjacentSeats(string startSeat, int targetCount)
+        {
+            SplitSeatCode(startSeat, out string rowPrefix, out int startNum);
+            if (startNum <= 0)
+                return;
+
+            for (int n = startNum + 1; n <= 5 && selectedSeats.Count < targetCount; n++)
+            {
+                string candidate = rowPrefix + n;
+                if (occupiedSeats.Contains(candidate))
+                    break;
+                if (!selectedSeats.Contains(candidate))
+                    selectedSeats.Add(candidate);
+            }
+
+            for (int n = startNum - 1; n >= 1 && selectedSeats.Count < targetCount; n--)
+            {
+                string candidate = rowPrefix + n;
+                if (occupiedSeats.Contains(candidate))
+                    break;
+                if (!selectedSeats.Contains(candidate))
+                    selectedSeats.Insert(0, candidate);
+            }
+        }
+
+        private static void SplitSeatCode(string code, out string rowPrefix, out int number)
+        {
+            int i = 0;
+            while (i < code.Length && !char.IsDigit(code[i]))
+                i++;
+            rowPrefix = code.Substring(0, i);
+            int.TryParse(code.Substring(i), out number);
+        }
+
         private void RenderSeatButtons()
         {
             seatGridPanel.Controls.Clear();
             string[] rows = { "A", "B", "C", "VIP" };
-            bool foundAvailable = false;
+            int targetCount = (int)quantityInput.Value;
+
+            if (selectedSeats.Count == 0 && occupiedSeats.Count < 20)
+            {
+                foreach (var r in rows)
+                {
+                    for (int num = 1; num <= 5; num++)
+                    {
+                        string candidate = r + num;
+                        if (!occupiedSeats.Contains(candidate))
+                        {
+                            selectedSeats.Add(candidate);
+                            if (targetCount > 1)
+                                TryAutoSelectAdjacentSeats(candidate, targetCount);
+                            break;
+                        }
+                    }
+                    if (selectedSeats.Count > 0)
+                        break;
+                }
+            }
 
             foreach (var r in rows)
             {
@@ -336,14 +439,7 @@ namespace F1TicketHub
                 {
                     string code = r + num;
                     bool isBooked = occupiedSeats.Contains(code);
-
-                    if (!isBooked && !foundAvailable && (string.IsNullOrEmpty(selectedSeat) || occupiedSeats.Contains(selectedSeat)))
-                    {
-                        selectedSeat = code;
-                        foundAvailable = true;
-                    }
-
-                    bool isSelected = !isBooked && code.Equals(selectedSeat, StringComparison.OrdinalIgnoreCase);
+                    bool isSelected = !isBooked && selectedSeats.Contains(code);
 
                     var btn = new Button
                     {
@@ -366,23 +462,20 @@ namespace F1TicketHub
                     btn.FlatAppearance.BorderColor = isSelected ? F1Red : Color.FromArgb(209, 213, 219);
                     btn.FlatAppearance.BorderSize = 1;
 
-                    btn.Click += (s, e) =>
-                    {
-                        selectedSeat = (string)((Button)s).Tag;
-                        selectedSeatLabel.Text = "SELECTED SEAT: " + selectedSeat;
-                        RenderSeatButtons();
-                    };
-
+                    btn.Click += (s, e) => HandleSeatClick((string)((Button)s).Tag);
                     seatGridPanel.Controls.Add(btn);
                 }
             }
 
-            selectedSeatLabel.Text = "SELECTED SEAT: " + selectedSeat;
+            string seatText = selectedSeats.Count > 0 ? string.Join(", ", selectedSeats) : "NONE";
+            selectedSeatLabel.Text = string.Format("SELECTED SEATS ({0}/{1}): {2}",
+                selectedSeats.Count, targetCount, seatText);
         }
 
         private void LoadOccupiedSeats()
         {
             occupiedSeats.Clear();
+            selectedSeats.Clear();
             var race = raceComboBox.SelectedItem as RaceOption;
             if (race == null)
             {
@@ -402,9 +495,16 @@ namespace F1TicketHub
                     {
                         while (reader.Read())
                         {
-                            var seat = Convert.ToString(reader["SeatNumber"]).Trim();
-                            if (!string.IsNullOrEmpty(seat) && !seat.Equals("AUTO", StringComparison.OrdinalIgnoreCase))
-                                occupiedSeats.Add(seat);
+                            var rawSeats = Convert.ToString(reader["SeatNumber"]);
+                            if (string.IsNullOrWhiteSpace(rawSeats) || rawSeats.Equals("AUTO", StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            foreach (var part in rawSeats.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                var clean = part.Trim();
+                                if (!string.IsNullOrEmpty(clean))
+                                    occupiedSeats.Add(clean);
+                            }
                         }
                     }
                 }
@@ -536,6 +636,8 @@ namespace F1TicketHub
             var race = raceComboBox.SelectedItem as RaceOption;
             var category = categoryComboBox.SelectedItem as PassCategory;
             var name = spectatorNameInput.Text.Trim();
+            int qty = (int)quantityInput.Value;
+
             if (race == null || category == null)
             {
                 MessageBox.Show(this, "Choose a Grand Prix and pass category.", "Booking details required",
@@ -549,10 +651,18 @@ namespace F1TicketHub
                 spectatorNameInput.Focus();
                 return;
             }
+            if (selectedSeats.Count != qty)
+            {
+                MessageBox.Show(this,
+                    string.Format("Please select {0} seat(s) on the seat map (currently selected: {1}).", qty, selectedSeats.Count),
+                    "Seat selection required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
 
-            var totalPrice = race.BasePrice * category.Multiplier * quantityInput.Value * (1m - discountRate);
+            var totalPrice = race.BasePrice * category.Multiplier * qty * (1m - discountRate);
             var ticketCode = GenerateTicketCode();
             var fanZone = fanZoneComboBox.SelectedItem.ToString();
+            var seatSummary = string.Join(", ", selectedSeats);
 
             try
             {
@@ -567,7 +677,7 @@ namespace F1TicketHub
                     command.Parameters.Add("@spectator", SqlDbType.NVarChar, 150).Value = name;
                     command.Parameters.Add("@raceId", SqlDbType.Int).Value = race.Id;
                     command.Parameters.Add("@category", SqlDbType.NVarChar, 100).Value = category.Name;
-                    command.Parameters.Add("@quantity", SqlDbType.Int).Value = (int)quantityInput.Value;
+                    command.Parameters.Add("@quantity", SqlDbType.Int).Value = qty;
                     var priceParameter = command.Parameters.Add("@totalPrice", SqlDbType.Decimal);
                     priceParameter.Precision = 12;
                     priceParameter.Scale = 2;
@@ -575,12 +685,12 @@ namespace F1TicketHub
                     command.Parameters.Add("@payment", SqlDbType.NVarChar, 50).Value = paymentComboBox.SelectedItem.ToString();
                     command.Parameters.Add("@status", SqlDbType.NVarChar, 30).Value = "Active";
                     command.Parameters.Add("@fanZone", SqlDbType.NVarChar, 100).Value = fanZone;
-                    command.Parameters.Add("@seat", SqlDbType.NVarChar, 30).Value = selectedSeat;
+                    command.Parameters.Add("@seat", SqlDbType.NVarChar, 30).Value = seatSummary;
                     command.ExecuteNonQuery();
                 }
 
                 MessageBox.Show(this,
-                    "Booking confirmed!\nTicket code: " + ticketCode + "\nSeat: " + selectedSeat + "\nFan Zone: " + fanZone,
+                    "Booking confirmed!\nTicket code: " + ticketCode + "\nSeats: " + seatSummary + "\nFan Zone: " + fanZone,
                     "Booking complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 DialogResult = DialogResult.OK;
                 Close();
